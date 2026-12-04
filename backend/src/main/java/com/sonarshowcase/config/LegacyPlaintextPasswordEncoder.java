@@ -22,9 +22,13 @@ import java.security.MessageDigest;
  *
  * <p>Security properties that are preserved:
  * <ul>
- *   <li>{@link #matches(CharSequence, String)} uses {@link MessageDigest#isEqual(byte[], byte[])}
- *       for a constant-time comparison (no early-exit timing side channel), and safely returns
- *       {@code false} (never throws) when the stored password is {@code null} or empty.</li>
+ *   <li>{@link #matches(CharSequence, String)} always performs one throwaway BCrypt verification
+ *       against a precomputed dummy hash before comparing, so the legacy path costs roughly the same
+ *       as the BCrypt check {@code DaoAuthenticationProvider} runs for unknown usernames. This keeps
+ *       response timing from revealing whether a username exists. The comparison itself uses
+ *       {@link MessageDigest#isEqual(byte[], byte[])} (constant-time, no early exit), and the method
+ *       safely returns {@code false} (never throws) when either password is {@code null} or the
+ *       stored password is empty.</li>
  *   <li>{@link #encode(CharSequence)} never produces a new plaintext credential: it delegates to
  *       BCrypt, so any password written out via this encoder (e.g. a password change flow) is
  *       properly hashed going forward. Only pre-existing legacy rows are compared in plaintext.</li>
@@ -34,6 +38,12 @@ public class LegacyPlaintextPasswordEncoder implements PasswordEncoder {
 
     private final BCryptPasswordEncoder bcrypt = new BCryptPasswordEncoder();
 
+    /**
+     * Precomputed BCrypt hash used only to equalize the cost of {@link #matches} with the
+     * BCrypt-based user-not-found path; its match result is always discarded.
+     */
+    private final String timingEqualizerHash = bcrypt.encode("legacy-timing-equalizer");
+
     @Override
     public String encode(CharSequence rawPassword) {
         // Never write new plaintext passwords — always hash going forward.
@@ -42,6 +52,9 @@ public class LegacyPlaintextPasswordEncoder implements PasswordEncoder {
 
     @Override
     public boolean matches(CharSequence rawPassword, String encodedPassword) {
+        // Always pay one BCrypt verification so legacy-plaintext users are not distinguishable by
+        // response time from unknown users (whose dummy check is BCrypt) or from {bcrypt} users.
+        bcrypt.matches(rawPassword == null ? "" : rawPassword, timingEqualizerHash);
         if (rawPassword == null || encodedPassword == null || encodedPassword.isEmpty()) {
             return false;
         }
